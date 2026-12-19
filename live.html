@@ -1,0 +1,163 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>电视直播 - LibreTV</title>
+<meta name="description" content="LibreTV 电视直播：央视、卫视、港澳台与国际频道在线直播">
+<link rel="icon" href="image/logo.png">
+<style>
+*{box-sizing:border-box}body{margin:0;background:#0f172a;color:#e5e7eb;font-family:system-ui,-apple-system,"PingFang SC","Microsoft YaHei",sans-serif}
+a{color:#38bdf8;text-decoration:none}header{display:flex;align-items:center;gap:16px;padding:14px 20px;border-bottom:1px solid #1e293b;flex-wrap:wrap}
+header h1{font-size:22px;margin:0}header .sub{color:#94a3b8;font-size:13px}
+main{display:grid;grid-template-columns:minmax(0,1fr) 390px;gap:16px;padding:16px;max-width:1600px;margin:0 auto;align-items:start}
+.player-box{background:#020617;border:1px solid #1e293b;border-radius:12px;overflow:hidden}
+video{width:100%;aspect-ratio:16/9;background:#000;display:block}
+.now{padding:12px 16px;display:flex;gap:12px;align-items:center;flex-wrap:wrap}
+.now b{font-size:18px}#status{color:#94a3b8;font-size:13px}
+button{cursor:pointer;border:1px solid #334155;background:#1e293b;color:#e5e7eb;border-radius:8px;padding:7px 12px}
+button:hover{background:#334155}
+.side{background:#111827;border:1px solid #1e293b;border-radius:12px;padding:14px}
+#search{width:100%;padding:10px 12px;border-radius:8px;border:1px solid #334155;background:#020617;color:#e5e7eb;font-size:15px}
+#srcStatus{color:#94a3b8;font-size:12px;line-height:1.7;margin:10px 0}
+#groups{display:flex;gap:6px;flex-wrap:wrap;max-height:118px;overflow:auto;margin-bottom:10px}
+.chip{font-size:12px;padding:5px 9px;border-radius:999px}.chip.on{background:#0284c7;border-color:#0284c7;color:#fff}
+#list{display:flex;flex-direction:column;gap:6px;max-height:calc(100vh - 330px);min-height:200px;overflow:auto}
+.ch{display:flex;justify-content:space-between;gap:8px;text-align:left;width:100%;padding:9px 11px;background:#0f172a}
+.ch.on{border-color:#38bdf8;background:#082f49}.ch small{color:#94a3b8;white-space:nowrap}.ch .nm{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.tag{font-size:11px;color:#7dd3fc;border:1px solid #155e75;border-radius:4px;padding:0 4px}
+footer{color:#64748b;font-size:12px;text-align:center;padding:18px}
+@media(max-width:900px){main{grid-template-columns:1fr}#list{max-height:55vh}}
+</style>
+</head>
+<body>
+<header>
+  <a href="index.html">← 首页</a>
+  <h1>📺 电视直播</h1>
+  <span class="sub">央视 · 卫视 · 港澳台 · 国际频道（https 直连，http 走本站代理）</span>
+</header>
+<main>
+  <section class="player-box">
+    <video id="video" controls playsinline muted></video>
+    <div class="now"><b id="nowName">CGTN</b><span id="status">正在加载频道源…</span>
+      <button id="unmute" type="button">🔊 取消静音</button></div>
+  </section>
+  <aside class="side">
+    <input id="search" type="search" placeholder="搜索频道，如 CCTV、凤凰、DW…">
+    <div id="srcStatus">频道源加载中…</div>
+    <div id="groups"></div>
+    <div id="list"></div>
+  </aside>
+</main>
+<footer>频道来自 best-fan/iptv-sources 与 iptv-org 公开播放列表，版权归各频道方所有；本站仅作聚合播放，不存储或分发内容。</footer>
+<script src="https://cdn.jsdelivr.net/npm/hls.js@1.5.13/dist/hls.min.js"></script>
+<script src="js/proxy-auth.js"></script>
+<script>
+'use strict';
+const FEATURED=[
+ {name:'CGTN',group:'精选 · 国际',url:'https://news.cgtn.com/resource/live/english/cgtn-news.m3u8'},
+ {name:'CGTN Live',group:'精选 · 国际',url:'https://live.cgtn.com/1000/prog_index.m3u8'},
+ {name:'DW English',group:'精选 · 国际',url:'https://dwamdstream102.akamaized.net/hls/live/2015525/dwstream102/index.m3u8'}
+];
+const SOURCES=[
+ {name:'国内 best-fan',url:'https://raw.githubusercontent.com/best-fan/iptv-sources/master/cn_all_status.m3u8',prefix:''},
+ {name:'香港 iptv-org',url:'https://iptv-org.github.io/iptv/countries/hk.m3u',prefix:'香港'},
+ {name:'台湾 iptv-org',url:'https://iptv-org.github.io/iptv/countries/tw.m3u',prefix:'台湾'},
+ {name:'澳门 iptv-org',url:'https://iptv-org.github.io/iptv/countries/mo.m3u',prefix:'澳门'}
+];
+const $=id=>document.getElementById(id);
+const video=$('video'),statusEl=$('status'),listEl=$('list'),groupsEl=$('groups');
+let channels=[...FEATURED],filtered=[],curGroup='全部',current=null,hls=null,retried=false;
+const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+function parseM3U(text,src){
+ const out=[];let pending=null;
+ for(const raw of text.split(/\r?\n/)){
+  const line=raw.trim();if(!line)continue;
+  if(line.startsWith('#EXTINF')){
+   const attrs={};const re=/([\w-]+)="([^"]*)"/g;let m;
+   while((m=re.exec(line)))attrs[m[1]]=m[2];
+   const idx=line.lastIndexOf('",');
+   const name=(idx>=0?line.slice(idx+2):line.slice(line.indexOf(',')+1)).trim()||'未命名频道';
+   let g=(attrs['group-title']||'').trim();
+   if(g==='Undefined')g='';
+   const group=src.prefix?(src.prefix+(g?' · '+g:'')):(g||'其他');
+   pending={name,group,logo:attrs['tvg-logo']||''};
+  }else if(line.startsWith('#')){continue;}
+  else if(pending){out.push({...pending,url:line});pending=null;}
+ }
+ return out;
+}
+async function resolveUrl(url,forceProxy){
+ const proxied=forceProxy||url.startsWith('http://');
+ if(!proxied)return{url,proxied:false};
+ let u='/proxy?url='+encodeURIComponent(url);
+ try{if(typeof addAuthToProxyUrl==='function')u=await addAuthToProxyUrl(u);}catch(e){}
+ return{url:u,proxied:true};
+}
+async function play(ch,forceProxy){
+ current=ch;retried=!!forceProxy;
+ $('nowName').textContent=ch.name;
+ document.title=ch.name+' - 电视直播 - LibreTV';
+ try{localStorage.setItem('live_last',JSON.stringify(ch));}catch(e){}
+ renderList();
+ const r=await resolveUrl(ch.url,forceProxy);
+ statusEl.textContent='正在加载：'+ch.name+(r.proxied?'（代理）':'（直连）')+'…';
+ if(hls){hls.destroy();hls=null;}
+ video.removeAttribute('src');video.load();
+ const fail=msg=>{
+   if(!r.proxied&&!retried){statusEl.textContent='直连失败，改走本站代理重试…';play(ch,true);}
+   else statusEl.textContent='播放失败：'+msg+'（该频道源可能已失效，换个频道试试）';
+ };
+ if(window.Hls&&Hls.isSupported()){
+  hls=new Hls({enableWorker:true,liveSyncDurationCount:3});
+  hls.loadSource(r.url);hls.attachMedia(video);
+  hls.on(Hls.Events.MANIFEST_PARSED,()=>{video.play().catch(()=>{statusEl.textContent='已加载，点击播放器播放';});});
+  hls.on(Hls.Events.ERROR,(e,d)=>{if(d.fatal)fail(d.type+' / '+d.details);});
+ }else if(video.canPlayType('application/vnd.apple.mpegurl')){
+  video.src=r.url;video.play().catch(()=>{});
+  video.onerror=()=>fail('原生 HLS 加载错误');
+ }else statusEl.textContent='当前浏览器不支持 HLS 播放';
+}
+video.addEventListener('playing',()=>{if(current)statusEl.textContent='▶ 正在播放：'+current.name+(video.muted?'（静音中）':'');});
+video.addEventListener('waiting',()=>{if(current)statusEl.textContent='缓冲中：'+current.name+'…';});
+$('unmute').onclick=()=>{video.muted=false;video.play().catch(()=>{});};
+function groupOrder(g){
+ if(g.startsWith('精选'))return 0;if(g.includes('央视'))return 1;if(g.includes('卫视'))return 2;
+ if(g.startsWith('香港'))return 3;if(g.startsWith('台湾'))return 4;if(g.startsWith('澳门'))return 5;return 6;
+}
+function renderGroups(){
+ const gs=[...new Set(channels.map(c=>c.group))].sort((a,b)=>groupOrder(a)-groupOrder(b)||a.localeCompare(b,'zh'));
+ groupsEl.innerHTML=['全部',...gs].map(g=>'<button type="button" class="chip'+(g===curGroup?' on':'')+'" data-g="'+esc(g)+'">'+esc(g)+'</button>').join('');
+}
+function renderList(){
+ const q=$('search').value.trim().toLowerCase();
+ filtered=channels.filter(c=>(curGroup==='全部'||c.group===curGroup)&&(!q||c.name.toLowerCase().includes(q)||c.group.toLowerCase().includes(q)));
+ const show=filtered.slice(0,1000);
+ listEl.innerHTML=show.map((c,i)=>'<button type="button" class="ch'+(current&&c.url===current.url&&c.name===current.name?' on':'')+'" data-i="'+i+'"><span class="nm">'+esc(c.name)+' <span class="tag">'+(c.url.startsWith('https://')?'直连':'代理')+'</span></span><small>'+esc(c.group)+'</small></button>').join('')
+  +(filtered.length>show.length?'<div style="color:#94a3b8;font-size:12px">仅显示前 '+show.length+' / '+filtered.length+' 个，请用搜索缩小范围</div>':'')
+  +(filtered.length?'':'<div style="color:#94a3b8">没有匹配的频道</div>');
+}
+groupsEl.onclick=e=>{const b=e.target.closest('[data-g]');if(!b)return;curGroup=b.dataset.g;renderGroups();renderList();};
+listEl.onclick=e=>{const b=e.target.closest('[data-i]');if(!b)return;video.muted=false;play(filtered[+b.dataset.i]);window.scrollTo({top:0,behavior:'smooth'});};
+$('search').addEventListener('input',renderList);
+async function loadSources(){
+ const notes=[];
+ const results=await Promise.allSettled(SOURCES.map(async s=>{
+   const resp=await fetch(s.url);if(!resp.ok)throw new Error('HTTP '+resp.status);
+   return parseM3U(await resp.text(),s);
+ }));
+ const seen=new Set(channels.map(c=>c.name+'|'+c.url));
+ results.forEach((r,i)=>{
+   if(r.status==='fulfilled'){let n=0;for(const c of r.value){const k=c.name+'|'+c.url;if(!seen.has(k)){seen.add(k);channels.push(c);n++;}}
+     notes.push('✅ '+SOURCES[i].name+'：'+n+' 个频道');}
+   else notes.push('⚠️ '+SOURCES[i].name+' 加载失败（'+r.reason.message+'）');
+ });
+ $('srcStatus').innerHTML=notes.join('<br>')+'<br>共 '+channels.length+' 个频道';
+ renderGroups();renderList();
+}
+renderGroups();renderList();
+play(FEATURED[0]);
+loadSources();
+</script>
+</body>
+</html>
